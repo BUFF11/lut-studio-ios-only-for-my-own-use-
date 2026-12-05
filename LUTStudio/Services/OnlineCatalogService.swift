@@ -1,15 +1,48 @@
 import Foundation
 import Observation
 
+private struct ArchiveCatalogRoot: Decodable {
+    let luts: [ArchiveLUTRecord]
+}
+
+private struct ArchiveSceneRef: Decodable {
+    let id: String?
+    let name: String?
+}
+
+private struct ArchiveLUTRecord: Decodable {
+    let code: String
+    let title: String
+    let genreCode: String?
+    let genreName: String?
+    let styleCode: String?
+    let styleName: String?
+    let countryCode: String?
+    let countryName: String?
+    let creatorName: String?
+    let overview: String?
+    let downloads: Int?
+    let releasedAt: String?
+    let thumb: String?
+    let after: String?
+    let before: String?
+    let zip: String?
+    let zipBytes: Int?
+    let scenes: [ArchiveSceneRef]?
+}
+
 @Observable
 @MainActor
 final class OnlineCatalogService {
+    var lumixArchiveItems: [OnlineLUTItem] = []
     var songyingItems: [OnlineLUTItem] = []
     var customItems: [OnlineLUTItem] = []
 
+    var isLoadingLumixArchive = false
     var isLoadingSongying = false
     var isLoadingCustom = false
 
+    var lumixArchiveError: String?
     var songyingError: String?
     var customError: String?
 
@@ -22,12 +55,106 @@ final class OnlineCatalogService {
         return URLSession(configuration: config)
     }()
 
+    private let archiveBaseCandidates = [
+        "https://cdn.jsdelivr.net/gh/BUFF11/lumix-lab-archive@main",
+        "https://raw.githubusercontent.com/BUFF11/lumix-lab-archive/main"
+    ]
+
+    private var archiveCacheFileURL: URL {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
+        return caches.appendingPathComponent("lumix_archive_luts.json")
+    }
+
     private let canonicalSongyingCategories: [(id: String, name: String)] = [
         ("113", "LUT上新"),
         ("32", "人像"),
         ("33", "户外"),
         ("34", "室内")
     ]
+
+    // MARK: - LUMIX 全部 (BUFF11/lumix-lab-archive 210 款)
+
+    func fetchLumixArchive(forceRefresh: Bool = false) async {
+        guard !isLoadingLumixArchive else { return }
+        isLoadingLumixArchive = true
+        lumixArchiveError = nil
+        defer { isLoadingLumixArchive = false }
+
+        if !forceRefresh,
+           lumixArchiveItems.isEmpty,
+           let cachedData = try? Data(contentsOf: archiveCacheFileURL),
+           let cachedItems = decodeArchiveCatalog(data: cachedData, baseURL: archiveBaseCandidates[0]),
+           !cachedItems.isEmpty {
+            lumixArchiveItems = cachedItems
+        }
+
+        for base in archiveBaseCandidates {
+            guard let url = URL(string: "\(base)/data/luts.json") else { continue }
+            do {
+                let (data, response) = try await fetchData(from: url)
+                if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                    continue
+                }
+                if let items = decodeArchiveCatalog(data: data, baseURL: base), !items.isEmpty {
+                    lumixArchiveItems = items
+                    try? data.write(to: archiveCacheFileURL, options: .atomic)
+                    return
+                }
+            } catch {
+                continue
+            }
+        }
+
+        if lumixArchiveItems.isEmpty {
+            lumixArchiveError = "暂时无法连接 GitHub 档案仓库，请检查网络或开启代理后下拉刷新。"
+        }
+    }
+
+    private func decodeArchiveCatalog(data: Data, baseURL: String) -> [OnlineLUTItem]? {
+        guard let root = try? JSONDecoder().decode(ArchiveCatalogRoot.self, from: data) else {
+            return nil
+        }
+
+        return root.luts.map { rec in
+            let rawStyle = (rec.styleCode ?? "STD").trimmingCharacters(in: .whitespacesAndNewlines)
+            let normalizedProfile = rawStyle.uppercased() == "VLOG" ? "V-Log" : (rawStyle.isEmpty ? "STD" : rawStyle)
+
+            let thumbPath = rec.thumb ?? rec.after
+            let previewURL = thumbPath.flatMap { encodedURL(from: "\(baseURL)/\($0)") }
+            let afterURL = rec.after.flatMap { encodedURL(from: "\(baseURL)/\($0)") }
+            let beforeURL = rec.before.flatMap { encodedURL(from: "\(baseURL)/\($0)") }
+            let downloadURL = rec.zip.flatMap { encodedURL(from: "\(baseURL)/\($0)") }
+
+            let sceneNames = (rec.scenes ?? []).compactMap(\.name).filter { !$0.isEmpty }
+            let sizeText: String
+            if let bytes = rec.zipBytes, bytes > 0 {
+                sizeText = "\(max(1, bytes / 1024)) KB"
+            } else {
+                sizeText = ""
+            }
+
+            return OnlineLUTItem(
+                id: "archive_\(rec.code)",
+                title: rec.title,
+                author: (rec.creatorName?.isEmpty == false) ? rec.creatorName! : "LUMIX 创作者",
+                category: rec.genreName ?? "照片",
+                baseProfile: normalizedProfile,
+                description: rec.overview ?? "",
+                previewURL: previewURL,
+                downloadURL: downloadURL,
+                sourceChannel: .lumixArchive,
+                fileSizeText: sizeText,
+                genreName: rec.genreName ?? "",
+                styleName: rec.styleName ?? "",
+                countryName: rec.countryName ?? "",
+                scenes: sceneNames,
+                downloads: rec.downloads ?? 0,
+                releasedAt: rec.releasedAt ?? "",
+                beforePreviewURL: beforeURL,
+                afterPreviewURL: afterURL
+            )
+        }
+    }
 
     // MARK: - 松影俱乐部 (panasonicshuma.cn 实时公开 LUT 库)
 
@@ -37,40 +164,38 @@ final class OnlineCatalogService {
         songyingError = nil
         defer { isLoadingSongying = false }
 
-        do {
-            var categories = canonicalSongyingCategories
-            if let entryURL = URL(string: "https://www.panasonicshuma.cn/RealtimeLUTLibrary/list.aspx?lcid=113"),
-               let (entryData, _) = try? await fetchData(from: entryURL),
-               let entryHTML = String(data: entryData, encoding: .utf8) {
-                let discovered = parseSongyingTablistCategories(from: entryHTML)
-                let existingIDs = Set(categories.map(\.id))
-                for cat in discovered where !existingIDs.contains(cat.id) {
-                    categories.append(cat)
+        var categories = canonicalSongyingCategories
+        if let entryURL = URL(string: "https://www.panasonicshuma.cn/RealtimeLUTLibrary/list.aspx?lcid=113"),
+           let (entryData, _) = try? await fetchData(from: entryURL),
+           let entryHTML = String(data: entryData, encoding: .utf8) {
+            let discovered = parseSongyingTablistCategories(from: entryHTML)
+            let existingIDs = Set(categories.map(\.id))
+            for cat in discovered where !existingIDs.contains(cat.id) {
+                categories.append(cat)
+            }
+        }
+
+        var collected: [OnlineLUTItem] = []
+        var seenIDs: Set<String> = []
+
+        for cat in categories {
+            guard let url = URL(string: "https://www.panasonicshuma.cn/RealtimeLUTLibrary/list.aspx?lcid=\(cat.id)") else {
+                continue
+            }
+            if let (data, _) = try? await fetchData(from: url),
+               let html = String(data: data, encoding: .utf8) {
+                let parsed = parseSongyingItems(from: html, categoryName: cat.name, lcid: cat.id)
+                for item in parsed where !seenIDs.contains(item.id) {
+                    seenIDs.insert(item.id)
+                    collected.append(item)
                 }
             }
+        }
 
-            var collected: [OnlineLUTItem] = []
-            var seenIDs: Set<String> = []
-
-            for cat in categories {
-                guard let url = URL(string: "https://www.panasonicshuma.cn/RealtimeLUTLibrary/list.aspx?lcid=\(cat.id)") else {
-                    continue
-                }
-                if let (data, _) = try? await fetchData(from: url),
-                   let html = String(data: data, encoding: .utf8) {
-                    let parsed = parseSongyingItems(from: html, categoryName: cat.name, lcid: cat.id)
-                    for item in parsed where !seenIDs.contains(item.id) {
-                        seenIDs.insert(item.id)
-                        collected.append(item)
-                    }
-                }
-            }
-
-            if collected.isEmpty {
-                songyingError = "暂未获取到松影俱乐部公开列表，请检查网络连接后下拉刷新。"
-            } else {
-                songyingItems = collected
-            }
+        if collected.isEmpty {
+            songyingError = "暂未获取到松影俱乐部公开列表，请检查网络连接后下拉刷新。"
+        } else {
+            songyingItems = collected
         }
     }
 
@@ -275,7 +400,9 @@ final class OnlineCatalogService {
     private func fetchData(from url: URL) async throws -> (Data, URLResponse) {
         var req = URLRequest(url: url)
         req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
-        req.setValue("https://www.panasonicshuma.cn/", forHTTPHeaderField: "Referer")
+        if url.host?.contains("panasonicshuma.cn") == true {
+            req.setValue("https://www.panasonicshuma.cn/", forHTTPHeaderField: "Referer")
+        }
         return try await session.data(for: req)
     }
 

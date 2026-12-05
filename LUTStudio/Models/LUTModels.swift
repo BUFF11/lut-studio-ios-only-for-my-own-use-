@@ -56,6 +56,7 @@ struct LocalLUT: Identifiable, Codable, Hashable {
 }
 
 enum OnlineLUTChannel: String, CaseIterable, Identifiable, Codable {
+    case lumixArchive = "LUMIX 全部"
     case songying = "松影俱乐部"
     case customFeed = "自定义源"
 
@@ -73,6 +74,14 @@ struct OnlineLUTItem: Identifiable, Hashable, Codable {
     let downloadURL: URL?
     let sourceChannel: OnlineLUTChannel
     let fileSizeText: String
+    let genreName: String
+    let styleName: String
+    let countryName: String
+    let scenes: [String]
+    let downloads: Int
+    let releasedAt: String
+    let beforePreviewURL: URL?
+    let afterPreviewURL: URL?
 
     init(
         id: String,
@@ -84,7 +93,15 @@ struct OnlineLUTItem: Identifiable, Hashable, Codable {
         previewURL: URL? = nil,
         downloadURL: URL? = nil,
         sourceChannel: OnlineLUTChannel,
-        fileSizeText: String = ""
+        fileSizeText: String = "",
+        genreName: String = "",
+        styleName: String = "",
+        countryName: String = "",
+        scenes: [String] = [],
+        downloads: Int = 0,
+        releasedAt: String = "",
+        beforePreviewURL: URL? = nil,
+        afterPreviewURL: URL? = nil
     ) {
         self.id = id
         self.title = title
@@ -96,6 +113,14 @@ struct OnlineLUTItem: Identifiable, Hashable, Codable {
         self.downloadURL = downloadURL
         self.sourceChannel = sourceChannel
         self.fileSizeText = fileSizeText
+        self.genreName = genreName
+        self.styleName = styleName
+        self.countryName = countryName
+        self.scenes = scenes
+        self.downloads = downloads
+        self.releasedAt = releasedAt
+        self.beforePreviewURL = beforePreviewURL
+        self.afterPreviewURL = afterPreviewURL
     }
 }
 

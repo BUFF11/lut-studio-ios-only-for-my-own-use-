@@ -10,6 +10,8 @@ private enum DiscoverInstallFilter: String, CaseIterable, Identifiable {
 
 private enum DiscoverSortOrder: String, CaseIterable, Identifiable {
     case defaultOrder = "默认排序"
+    case byDownloads = "热门下载"
+    case byNewest = "最新上线"
     case byTitle = "按名称"
     case byAuthor = "按作者"
 
@@ -20,13 +22,15 @@ struct DiscoverView: View {
     @Environment(LUTStore.self) private var store
     @Environment(OnlineCatalogService.self) private var catalog
 
-    @State private var selectedChannel: OnlineLUTChannel = .songying
+    @State private var selectedChannel: OnlineLUTChannel = .lumixArchive
     @State private var searchText = ""
-    @State private var selectedCategory = "全部"
+    @State private var selectedTopChip = "全部"
+    @State private var selectedGenre = "全部用途"
     @State private var selectedBaseProfile = "全部底色"
+    @State private var selectedCountry = "全部国家"
     @State private var selectedAuthor = "全部作者"
     @State private var installFilter: DiscoverInstallFilter = .all
-    @State private var sortOrder: DiscoverSortOrder = .defaultOrder
+    @State private var sortOrder: DiscoverSortOrder = .byDownloads
 
     @State private var selectedItem: OnlineLUTItem?
     @State private var showingAddFeedSheet = false
@@ -36,6 +40,7 @@ struct DiscoverView: View {
 
     private var currentItems: [OnlineLUTItem] {
         switch selectedChannel {
+        case .lumixArchive: return catalog.lumixArchiveItems
         case .songying: return catalog.songyingItems
         case .customFeed: return catalog.customItems
         }
@@ -43,6 +48,7 @@ struct DiscoverView: View {
 
     private var currentError: String? {
         switch selectedChannel {
+        case .lumixArchive: return catalog.lumixArchiveError
         case .songying: return catalog.songyingError
         case .customFeed: return catalog.customError
         }
@@ -50,22 +56,44 @@ struct DiscoverView: View {
 
     private var isLoading: Bool {
         switch selectedChannel {
+        case .lumixArchive: return catalog.isLoadingLumixArchive
         case .songying: return catalog.isLoadingSongying
         case .customFeed: return catalog.isLoadingCustom
         }
     }
 
-    private var categories: [String] {
-        let ordered = ["LUT上新", "人像", "户外", "室内"]
-        let existing = Set(currentItems.map(\.category).filter { !$0.isEmpty })
-        let known = ordered.filter { existing.contains($0) }
-        let extras = existing.subtracting(ordered).sorted()
-        return ["全部"] + known + extras
+    private var topChips: [String] {
+        if selectedChannel == .lumixArchive {
+            var counts: [String: Int] = [:]
+            for item in currentItems {
+                for scene in item.scenes where !scene.isEmpty {
+                    counts[scene, default: 0] += 1
+                }
+            }
+            let sortedScenes = counts.keys.sorted { (counts[$0] ?? 0) > (counts[$1] ?? 0) }
+            return ["全部"] + sortedScenes
+        } else {
+            let ordered = ["LUT上新", "人像", "户外", "室内"]
+            let existing = Set(currentItems.map(\.category).filter { !$0.isEmpty })
+            let known = ordered.filter { existing.contains($0) }
+            let extras = existing.subtracting(ordered).sorted()
+            return ["全部"] + known + extras
+        }
+    }
+
+    private var genres: [String] {
+        let list = Set(currentItems.map(\.genreName).filter { !$0.isEmpty }).sorted()
+        return list.isEmpty ? [] : ["全部用途"] + list
     }
 
     private var baseProfiles: [String] {
         let profiles = Set(currentItems.map(\.baseProfile).filter { !$0.isEmpty }).sorted()
         return ["全部底色"] + profiles
+    }
+
+    private var countries: [String] {
+        let list = Set(currentItems.map(\.countryName).filter { !$0.isEmpty }).sorted()
+        return list.isEmpty ? [] : ["全部国家"] + list
     }
 
     private var authors: [String] {
@@ -74,19 +102,28 @@ struct DiscoverView: View {
     }
 
     private var hasActiveFilters: Bool {
-        selectedCategory != "全部" ||
+        selectedTopChip != "全部" ||
+        selectedGenre != "全部用途" ||
         selectedBaseProfile != "全部底色" ||
+        selectedCountry != "全部国家" ||
         selectedAuthor != "全部作者" ||
         installFilter != .all ||
-        sortOrder != .defaultOrder ||
         !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private var filteredItems: [OnlineLUTItem] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let filtered = currentItems.filter { item in
-            if selectedCategory != "全部" && item.category != selectedCategory { return false }
+            if selectedTopChip != "全部" {
+                if selectedChannel == .lumixArchive {
+                    if !item.scenes.contains(selectedTopChip) { return false }
+                } else if item.category != selectedTopChip {
+                    return false
+                }
+            }
+            if selectedGenre != "全部用途" && item.genreName != selectedGenre { return false }
             if selectedBaseProfile != "全部底色" && item.baseProfile != selectedBaseProfile { return false }
+            if selectedCountry != "全部国家" && item.countryName != selectedCountry { return false }
             if selectedAuthor != "全部作者" && item.author != selectedAuthor { return false }
 
             let installed = isInstalled(item)
@@ -101,12 +138,19 @@ struct DiscoverView: View {
                 item.author.lowercased().contains(q) ||
                 item.description.lowercased().contains(q) ||
                 item.baseProfile.lowercased().contains(q) ||
-                item.category.lowercased().contains(q)
+                item.styleName.lowercased().contains(q) ||
+                item.countryName.lowercased().contains(q) ||
+                item.category.lowercased().contains(q) ||
+                item.scenes.contains(where: { $0.lowercased().contains(q) })
         }
 
         switch sortOrder {
         case .defaultOrder:
             return filtered
+        case .byDownloads:
+            return filtered.sorted { $0.downloads > $1.downloads }
+        case .byNewest:
+            return filtered.sorted { $0.releasedAt > $1.releasedAt }
         case .byTitle:
             return filtered.sorted { $0.title.localizedCompare($1.title) == .orderedAscending }
         case .byAuthor:
@@ -124,8 +168,9 @@ struct DiscoverView: View {
                 }
                 .pickerStyle(.segmented)
                 .padding(.horizontal)
-                .onChange(of: selectedChannel) { _, _ in
+                .onChange(of: selectedChannel) { _, newValue in
                     resetFilters()
+                    sortOrder = (newValue == .lumixArchive) ? .byDownloads : .defaultOrder
                     Task { await loadCurrentChannelIfNeeded() }
                 }
 
@@ -133,22 +178,22 @@ struct DiscoverView: View {
                     customFeedHeader
                 }
 
-                if categories.count > 1 {
+                if topChips.count > 1 {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
-                            ForEach(categories, id: \.self) { cat in
+                            ForEach(topChips, id: \.self) { chip in
                                 Button {
-                                    selectedCategory = cat
+                                    selectedTopChip = chip
                                 } label: {
-                                    Text(cat)
+                                    Text(chip)
                                         .font(.caption.weight(.medium))
                                         .padding(.horizontal, 12)
                                         .padding(.vertical, 6)
                                         .background(
-                                            selectedCategory == cat ? Color.accentColor : Color.white.opacity(0.08),
+                                            selectedTopChip == chip ? Color.accentColor : Color.white.opacity(0.08),
                                             in: Capsule()
                                         )
-                                        .foregroundStyle(selectedCategory == cat ? .white : .primary)
+                                        .foregroundStyle(selectedTopChip == chip ? .white : .primary)
                                 }
                             }
                         }
@@ -163,7 +208,9 @@ struct DiscoverView: View {
                 Group {
                     if isLoading && currentItems.isEmpty {
                         Spacer()
-                        ProgressView("正在实时加载松影俱乐部 LUT…")
+                        ProgressView(selectedChannel == .lumixArchive
+                                     ? "正在加载 LUMIX Lab 210 款创作者 LUT…"
+                                     : "正在实时加载在线 LUT 库…")
                         Spacer()
                     } else if let err = currentError, currentItems.isEmpty {
                         ContentUnavailableView {
@@ -220,7 +267,7 @@ struct DiscoverView: View {
                 }
             }
             .navigationTitle("发现 LUT")
-            .searchable(text: $searchText, prompt: "搜索名称、作者、场景（如雪景/胶片/V-Log）")
+            .searchable(text: $searchText, prompt: "搜索名称、作者、国家、场景（如复古/胶片/V-Log）")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button {
@@ -287,6 +334,23 @@ struct DiscoverView: View {
                     .foregroundStyle(.secondary)
                     .padding(.trailing, 2)
 
+                if !genres.isEmpty {
+                    Menu {
+                        ForEach(genres, id: \.self) { g in
+                            Button {
+                                selectedGenre = g
+                            } label: {
+                                HStack {
+                                    Text(g)
+                                    if selectedGenre == g { Image(systemName: "checkmark") }
+                                }
+                            }
+                        }
+                    } label: {
+                        filterChipLabel(title: selectedGenre, isActive: selectedGenre != "全部用途")
+                    }
+                }
+
                 Menu {
                     ForEach(baseProfiles, id: \.self) { profile in
                         Button {
@@ -303,6 +367,23 @@ struct DiscoverView: View {
                         title: selectedBaseProfile,
                         isActive: selectedBaseProfile != "全部底色"
                     )
+                }
+
+                if !countries.isEmpty {
+                    Menu {
+                        ForEach(countries, id: \.self) { c in
+                            Button {
+                                selectedCountry = c
+                            } label: {
+                                HStack {
+                                    Text(c)
+                                    if selectedCountry == c { Image(systemName: "checkmark") }
+                                }
+                            }
+                        }
+                    } label: {
+                        filterChipLabel(title: selectedCountry, isActive: selectedCountry != "全部国家")
+                    }
                 }
 
                 Menu {
@@ -394,11 +475,12 @@ struct DiscoverView: View {
     }
 
     private func resetFilters() {
-        selectedCategory = "全部"
+        selectedTopChip = "全部"
+        selectedGenre = "全部用途"
         selectedBaseProfile = "全部底色"
+        selectedCountry = "全部国家"
         selectedAuthor = "全部作者"
         installFilter = .all
-        sortOrder = .defaultOrder
         searchText = ""
     }
 
@@ -488,18 +570,18 @@ struct DiscoverView: View {
     private var dataSourcesInfoSheet: some View {
         NavigationStack {
             List {
-                Section("「发现」页数据是实时联网的吗？") {
-                    Text("是的。松影俱乐部频道每次打开或下拉刷新都会实时联网拉取松下中国官方公开 LUT 库（涵盖 LUT上新、人像、户外、室内全部分类，以及样张图和中文介绍）。")
+                Section("LUMIX 全部（210 款创作者 LUT）") {
+                    Text("直接读取你的 GitHub 档案仓库 BUFF11/lumix-lab-archive，包含全部 210 款 LUMIX Lab 创作者 LUT、前后对比样张与官方下载包，支持按场景、格调、国家、作者和关键词多维检索。更新仓库后下拉刷新即可同步。")
                         .font(.subheadline)
                 }
 
-                Section("「本地库」是什么？会读取我的手机吗？") {
-                    Text("不会主动读取你的手机文件。首次安装时自带 6 款基础离线 LUT（含 V-Log → Rec.709 还原），之后你在「发现」页下载的 LUT，或者自己从微信 / 文件 App 导入的 .cube / .vlt / .zip，都会安全保存在本 App 专属沙盒内。")
+                Section("松影俱乐部（实时联网）") {
+                    Text("每次打开或下拉刷新都会实时联网拉取松下中国官网（panasonicshuma.cn）公开免费的实时 LUT 库（涵盖 LUT上新、人像、户外、室内全部分类）。")
                         .font(.subheadline)
                 }
 
-                Section("关于全球版 LUMIX 社区") {
-                    Text("松下全球版 LUMIX Base 社区接口需要官方 App 私有鉴权密钥，本工具不内置或绕过私有密钥。你可以直接使用官方公开的「松影俱乐部」，或在「自定义源」添加自己的 JSON 列表、本地导入任意 LUT 文件。")
+                Section("「本地库」会读取我的手机吗？") {
+                    Text("不会。首次安装自带 6 款基础离线 LUT（含 V-Log → Rec.709 还原），你在「发现」页下载的 LUT 或从微信 / 文件导入的 .cube / .vlt / .zip 都会安全保存在本 App 专属沙盒内。")
                         .font(.subheadline)
                 }
             }
@@ -519,6 +601,8 @@ struct DiscoverView: View {
 
     private func loadCurrentChannelIfNeeded() async {
         switch selectedChannel {
+        case .lumixArchive:
+            if catalog.lumixArchiveItems.isEmpty { await catalog.fetchLumixArchive() }
         case .songying:
             if catalog.songyingItems.isEmpty { await catalog.fetchSongyingCatalog() }
         case .customFeed:
@@ -528,6 +612,7 @@ struct DiscoverView: View {
 
     private func refreshCurrentChannel() async {
         switch selectedChannel {
+        case .lumixArchive: await catalog.fetchLumixArchive(forceRefresh: true)
         case .songying: await catalog.fetchSongyingCatalog()
         case .customFeed: await catalog.fetchCustomFeeds(store.customFeeds)
         }
@@ -592,10 +677,19 @@ private struct OnlineLUTCard: View {
                 Text(item.title)
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
-                Text(item.author)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+
+                HStack(spacing: 4) {
+                    Text(item.countryName.isEmpty ? item.author : "\(item.author) · \(item.countryName)")
+                        .lineLimit(1)
+                    Spacer(minLength: 2)
+                    if item.downloads > 0 {
+                        Text("↓\(item.downloads)")
+                            .monospacedDigit()
+                    }
+                }
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+
                 if !item.description.isEmpty {
                     Text(item.description)
                         .font(.caption2)
@@ -639,38 +733,95 @@ private struct OnlineLUTDetailSheet: View {
     let onCompareNow: () -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @State private var beforeImage: UIImage?
+    @State private var afterImage: UIImage?
+    @State private var splitCompareMode = true
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    if item.previewURL != nil {
-                        RemotePreviewImage(url: item.previewURL, contentMode: .fit)
+                    if let before = beforeImage, let after = afterImage {
+                        VStack(spacing: 8) {
+                            SplitCompareView(
+                                originalImage: before,
+                                gradedImage: after,
+                                splitMode: splitCompareMode
+                            )
+                            .frame(height: 240)
+                            .clipShape(RoundedRectangle(cornerRadius: 14))
+
+                            HStack {
+                                Text("官方前后样张对比")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button(splitCompareMode ? "切换长按对比" : "切换分屏滑杆") {
+                                    splitCompareMode.toggle()
+                                }
+                                .font(.caption.weight(.medium))
+                            }
+                        }
+                    } else if let preview = item.afterPreviewURL ?? item.previewURL {
+                        RemotePreviewImage(url: preview, contentMode: .fit)
                             .frame(maxWidth: .infinity)
                             .clipShape(RoundedRectangle(cornerRadius: 14))
                     }
 
                     VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text(item.baseProfile)
+                        HStack(spacing: 6) {
+                            Text(item.styleName.isEmpty ? item.baseProfile : "\(item.baseProfile) · \(item.styleName)")
                                 .font(.caption.weight(.bold))
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
                                 .background(Color.accentColor.opacity(0.2), in: Capsule())
                                 .foregroundStyle(Color.accentColor)
 
-                            Text(item.category)
-                                .font(.caption)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(Color.white.opacity(0.08), in: Capsule())
+                            if !item.category.isEmpty {
+                                Text(item.category)
+                                    .font(.caption)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(Color.white.opacity(0.08), in: Capsule())
+                            }
+
+                            if !item.countryName.isEmpty {
+                                Text(item.countryName)
+                                    .font(.caption)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(Color.white.opacity(0.08), in: Capsule())
+                            }
                         }
 
                         Text(item.title)
                             .font(.title2.bold())
-                        Text("作者：\(item.author) · 来源：\(item.sourceChannel.rawValue)")
-                            .font(.subheadline)
+
+                        let metaParts = [
+                            "作者：\(item.author)",
+                            item.downloads > 0 ? "下载：\(item.downloads)" : "",
+                            !item.releasedAt.isEmpty ? "发布：\(item.releasedAt)" : "",
+                            !item.fileSizeText.isEmpty ? item.fileSizeText : ""
+                        ].filter { !$0.isEmpty }
+
+                        Text(metaParts.joined(separator: " · "))
+                            .font(.caption)
                             .foregroundStyle(.secondary)
+
+                        if !item.scenes.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    ForEach(item.scenes, id: \.self) { scene in
+                                        Text("#\(scene)")
+                                            .font(.caption2)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 3)
+                                            .background(Color.white.opacity(0.08), in: Capsule())
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     if !item.description.isEmpty {
@@ -712,6 +863,14 @@ private struct OnlineLUTDetailSheet: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("关闭") { dismiss() }
                 }
+            }
+            .task(id: item.id) {
+                guard let beforeURL = item.beforePreviewURL,
+                      let afterURL = item.afterPreviewURL else { return }
+                async let b = RemoteImageLoader.loadImage(from: beforeURL)
+                async let a = RemoteImageLoader.loadImage(from: afterURL)
+                beforeImage = await b
+                afterImage = await a
             }
         }
     }
