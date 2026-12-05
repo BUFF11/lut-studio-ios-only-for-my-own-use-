@@ -57,7 +57,6 @@ struct LocalLUT: Identifiable, Codable, Hashable {
 
 enum OnlineLUTChannel: String, CaseIterable, Identifiable, Codable {
     case songying = "松影俱乐部"
-    case lumixCommunity = "LUMIX 社区"
     case customFeed = "自定义源"
 
     var id: String { rawValue }

@@ -5,15 +5,12 @@ import Observation
 @MainActor
 final class OnlineCatalogService {
     var songyingItems: [OnlineLUTItem] = []
-    var lumixItems: [OnlineLUTItem] = []
     var customItems: [OnlineLUTItem] = []
 
     var isLoadingSongying = false
-    var isLoadingLumix = false
     var isLoadingCustom = false
 
     var songyingError: String?
-    var lumixError: String?
     var customError: String?
 
     var downloadingIDs: Set<String> = []
@@ -25,7 +22,14 @@ final class OnlineCatalogService {
         return URLSession(configuration: config)
     }()
 
-    // MARK: - 松影俱乐部 (panasonicshuma.cn public library)
+    private let canonicalSongyingCategories: [(id: String, name: String)] = [
+        ("113", "LUT上新"),
+        ("32", "人像"),
+        ("33", "户外"),
+        ("34", "室内")
+    ]
+
+    // MARK: - 松影俱乐部 (panasonicshuma.cn 实时公开 LUT 库)
 
     func fetchSongyingCatalog() async {
         guard !isLoadingSongying else { return }
@@ -34,24 +38,21 @@ final class OnlineCatalogService {
         defer { isLoadingSongying = false }
 
         do {
-            guard let entryURL = URL(string: "https://www.panasonicshuma.cn/RealtimeLUTLibrary/list.aspx?lcid=113") else {
-                return
-            }
-            let (entryData, _) = try await fetchData(from: entryURL)
-            let entryHTML = String(data: entryData, encoding: .utf8) ?? ""
-
-            var categories: [(id: String, name: String)] = parseSongyingCategories(from: entryHTML)
-            if categories.isEmpty {
-                categories = [
-                    ("113", "25周年专属"),
-                    ("32", "热门预设")
-                ]
+            var categories = canonicalSongyingCategories
+            if let entryURL = URL(string: "https://www.panasonicshuma.cn/RealtimeLUTLibrary/list.aspx?lcid=113"),
+               let (entryData, _) = try? await fetchData(from: entryURL),
+               let entryHTML = String(data: entryData, encoding: .utf8) {
+                let discovered = parseSongyingTablistCategories(from: entryHTML)
+                let existingIDs = Set(categories.map(\.id))
+                for cat in discovered where !existingIDs.contains(cat.id) {
+                    categories.append(cat)
+                }
             }
 
             var collected: [OnlineLUTItem] = []
             var seenIDs: Set<String> = []
 
-            for cat in categories.prefix(6) {
+            for cat in categories {
                 guard let url = URL(string: "https://www.panasonicshuma.cn/RealtimeLUTLibrary/list.aspx?lcid=\(cat.id)") else {
                     continue
                 }
@@ -66,30 +67,38 @@ final class OnlineCatalogService {
             }
 
             if collected.isEmpty {
-                songyingError = "暂未解析到松影俱乐部公开列表，请检查网络或稍后下拉刷新。"
+                songyingError = "暂未获取到松影俱乐部公开列表，请检查网络连接后下拉刷新。"
             } else {
                 songyingItems = collected
             }
-        } catch {
-            songyingError = "松影俱乐部加载失败：\(error.localizedDescription)"
         }
     }
 
-    private func parseSongyingCategories(from html: String) -> [(id: String, name: String)] {
-        let pattern = #"<a\b[^>]*href=["'](?:https://www\.panasonicshuma\.cn)?/RealtimeLUTLibrary/list\.aspx\?lcid=(\d+)["'][^>]*>(.*?)</a>"#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive, .dotMatchesLineSeparators]) else {
+    private func parseSongyingTablistCategories(from html: String) -> [(id: String, name: String)] {
+        let tablistPattern = #"<div\s+class=["']tablist["'][^>]*>([\s\S]*?)</div>"#
+        guard let tabRegex = try? NSRegularExpression(pattern: tablistPattern, options: [.caseInsensitive]),
+              let tabMatch = tabRegex.firstMatch(in: html, range: NSRange(html.startIndex..<html.endIndex, in: html)),
+              tabMatch.numberOfRanges >= 2,
+              let tabRange = Range(tabMatch.range(at: 1), in: html) else {
             return []
         }
-        let nsRange = NSRange(html.startIndex..<html.endIndex, in: html)
+
+        let tabHTML = String(html[tabRange])
+        let linkPattern = #"<a\b[^>]*href=['"](?:https://www\.panasonicshuma\.cn)?/RealtimeLUTLibrary/list\.aspx\?lcid=(\d+)['"][^>]*>(.*?)</a>"#
+        guard let linkRegex = try? NSRegularExpression(pattern: linkPattern, options: [.caseInsensitive, .dotMatchesLineSeparators]) else {
+            return []
+        }
+
         var results: [(String, String)] = []
         var seen: Set<String> = []
+        let nsRange = NSRange(tabHTML.startIndex..<tabHTML.endIndex, in: tabHTML)
 
-        for match in regex.matches(in: html, range: nsRange) {
+        for match in linkRegex.matches(in: tabHTML, range: nsRange) {
             guard match.numberOfRanges >= 3,
-                  let r1 = Range(match.range(at: 1), in: html),
-                  let r2 = Range(match.range(at: 2), in: html) else { continue }
-            let lcid = String(html[r1])
-            let rawTitle = stripHTML(String(html[r2]))
+                  let r1 = Range(match.range(at: 1), in: tabHTML),
+                  let r2 = Range(match.range(at: 2), in: tabHTML) else { continue }
+            let lcid = String(tabHTML[r1])
+            let rawTitle = decodeHTMLEntities(stripHTML(String(tabHTML[r2])))
             if !lcid.isEmpty, !rawTitle.isEmpty, !seen.contains(lcid) {
                 seen.insert(lcid)
                 results.append((lcid, rawTitle))
@@ -99,37 +108,50 @@ final class OnlineCatalogService {
     }
 
     private func parseSongyingItems(from html: String, categoryName: String, lcid: String) -> [OnlineLUTItem] {
-        // Match download links to oss.panasonicshuma.cn and inspect surrounding HTML chunk for title/preview
-        let linkPattern = #"href=["'](https://oss\.panasonicshuma\.cn/[^"'<>]+\.(?:zip|cube|vlt))["']"#
-        guard let regex = try? NSRegularExpression(pattern: linkPattern, options: [.caseInsensitive]) else {
+        let liPattern = #"<li\s+data-small=["']([^"']+)["'][^>]*>([\s\S]*?)</li>"#
+        guard let liRegex = try? NSRegularExpression(pattern: liPattern, options: [.caseInsensitive]) else {
             return []
         }
+
         let nsHTML = html as NSString
-        let matches = regex.matches(in: html, range: NSRange(location: 0, length: nsHTML.length))
+        let matches = liRegex.matches(in: html, range: NSRange(location: 0, length: nsHTML.length))
         var items: [OnlineLUTItem] = []
 
-        for (index, match) in matches.enumerated() {
-            guard match.numberOfRanges >= 2 else { continue }
-            let downloadString = nsHTML.substring(with: match.range(at: 1))
-            guard let downloadURL = URL(string: downloadString) else { continue }
+        for match in matches {
+            guard match.numberOfRanges >= 3 else { continue }
+            let rawPreviewPath = nsHTML.substring(with: match.range(at: 1))
+            let body = nsHTML.substring(with: match.range(at: 2))
 
-            let contextStart = max(0, match.range.location - 1400)
-            let contextLength = min(nsHTML.length - contextStart, 1800)
-            let chunk = nsHTML.substring(with: NSRange(location: contextStart, length: contextLength))
+            guard let downloadURLString = firstMatch(
+                in: body,
+                pattern: #"href=["'](https://oss\.panasonicshuma\.cn/[^"'<>]+\.(?:zip|cube|vlt))["']"#
+            ), let downloadURL = encodedURL(from: downloadURLString) else {
+                continue
+            }
 
-            let previewURL = extractLastImageURL(in: chunk)
-            let fileTitle = downloadURL.deletingPathExtension().lastPathComponent
-            let title = extractTitle(in: chunk) ?? fileTitle
-            let baseProfile = chunk.uppercased().contains("V-LOG") ? "V-Log" : "STD"
+            let previewURL = buildSongyingPreviewURL(from: rawPreviewPath)
 
-            let itemID = "songying_\(lcid)_\(index)_\(fileTitle)"
+            let rawHeading = firstMatch(in: body, pattern: #"<h2[^>]*>([\s\S]*?)</h2>"#) ?? ""
+            let cleanedHeading = decodeHTMLEntities(stripHTML(rawHeading))
+            let (author, title) = splitAuthorAndTitle(
+                from: cleanedHeading,
+                fallbackTitle: downloadURL.deletingPathExtension().lastPathComponent
+            )
+
+            let rawDesc = firstMatch(in: body, pattern: #"<p[^>]*>([\s\S]*?)</p>"#) ?? ""
+            let description = decodeHTMLEntities(stripHTML(rawDesc))
+
+            let baseProfile = inferBaseProfile(title: title, description: description)
+            let fileKey = downloadURL.lastPathComponent
+            let stableID = "songying_\(lcid)_\(fileKey)"
+
             items.append(OnlineLUTItem(
-                id: itemID,
+                id: stableID,
                 title: title,
-                author: "松影俱乐部",
+                author: author,
                 category: categoryName,
                 baseProfile: baseProfile,
-                description: "来自松影俱乐部公开 LUT 库（\(categoryName)）。",
+                description: description,
                 previewURL: previewURL,
                 downloadURL: downloadURL,
                 sourceChannel: .songying
@@ -138,40 +160,65 @@ final class OnlineCatalogService {
         return items
     }
 
-    // MARK: - LUMIX 社区 (lumix-base.jpn.panasonic.com/lutapi/v2/)
-
-    func fetchLumixCommunity() async {
-        guard !isLoadingLumix else { return }
-        isLoadingLumix = true
-        lumixError = nil
-        defer { isLoadingLumix = false }
-
-        let candidateEndpoints = [
-            "https://lumix-base.jpn.panasonic.com/lutapi/v2/luts?sort=ranking&limit=30",
-            "https://lumix-base.jpn.panasonic.com/lutapi/v2/luts?sort=latest&limit=30",
-            "https://lumix-base.jpn.panasonic.com/lutapi/v2/ranking",
-            "https://lumix-base.jpn.panasonic.com/lutapi/v2/latest"
-        ]
-
-        for endpoint in candidateEndpoints {
-            guard let url = URL(string: endpoint) else { continue }
-            do {
-                let (data, response) = try await fetchData(from: url)
-                if let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) {
-                    let parsed = parseFlexibleJSONCatalog(data: data, channel: .lumixCommunity)
-                    if !parsed.isEmpty {
-                        lumixItems = parsed
-                        return
-                    }
-                }
-            } catch {
-                continue
-            }
+    private func splitAuthorAndTitle(from heading: String, fallbackTitle: String) -> (author: String, title: String) {
+        let trimmed = heading.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return ("松影俱乐部", fallbackTitle)
         }
 
-        if lumixItems.isEmpty {
-            lumixError = "LUMIX 社区公开接口当前不可达或需官方客户端鉴权，建议使用「松影俱乐部」或「自定义源」。"
+        let withoutBy: String
+        if trimmed.lowercased().hasPrefix("by") {
+            withoutBy = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            withoutBy = trimmed
         }
+
+        let parts = withoutBy.split(maxSplits: 1, omittingEmptySubsequences: true, whereSeparator: { $0.isWhitespace })
+        if parts.count == 2 {
+            return (String(parts[0]), String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        return ("松影俱乐部", withoutBy.isEmpty ? fallbackTitle : withoutBy)
+    }
+
+    private func inferBaseProfile(title: String, description: String) -> String {
+        let combined = (title + " " + description).uppercased()
+        if combined.contains("V-LOG") || combined.contains("VLOG") {
+            return "V-Log"
+        }
+        if combined.contains("CNED") || combined.contains("CINELIKE") {
+            return "CNED2"
+        }
+        if combined.contains("PORT") {
+            return "PORT"
+        }
+        if combined.contains("709") {
+            return "Rec.709"
+        }
+        return "STD"
+    }
+
+    private func buildSongyingPreviewURL(from rawPath: String) -> URL? {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let fullString: String
+        if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
+            fullString = trimmed
+        } else if trimmed.hasPrefix("/") {
+            fullString = "https://www.panasonicshuma.cn\(trimmed)"
+        } else {
+            fullString = "https://www.panasonicshuma.cn/RealtimeLUTLibrary/\(trimmed)"
+        }
+        return encodedURL(from: fullString)
+    }
+
+    private func encodedURL(from raw: String) -> URL? {
+        if let direct = URL(string: raw) {
+            return direct
+        }
+        if let encoded = raw.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+            return URL(string: encoded)
+        }
+        return nil
     }
 
     // MARK: - 自定义 JSON 源
@@ -228,6 +275,7 @@ final class OnlineCatalogService {
     private func fetchData(from url: URL) async throws -> (Data, URLResponse) {
         var req = URLRequest(url: url)
         req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+        req.setValue("https://www.panasonicshuma.cn/", forHTTPHeaderField: "Referer")
         return try await session.data(for: req)
     }
 
@@ -276,48 +324,37 @@ final class OnlineCatalogService {
                 category: category,
                 baseProfile: baseProfile,
                 description: desc,
-                previewURL: previewStr.flatMap { URL(string: $0) },
-                downloadURL: dlStr.flatMap { URL(string: $0) },
+                previewURL: previewStr.flatMap { encodedURL(from: $0) },
+                downloadURL: dlStr.flatMap { encodedURL(from: $0) },
                 sourceChannel: channel
             )
         }
     }
 
-    private func extractLastImageURL(in chunk: String) -> URL? {
-        let pattern = #"src=["']([^"']+\.(?:jpg|jpeg|png|webp))["']"#
+    private func firstMatch(in text: String, pattern: String) -> String? {
         guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
             return nil
         }
-        let ns = chunk as NSString
-        let matches = regex.matches(in: chunk, range: NSRange(location: 0, length: ns.length))
-        guard let last = matches.last, last.numberOfRanges >= 2 else { return nil }
-        let raw = ns.substring(with: last.range(at: 1))
-        if raw.hasPrefix("http") {
-            return URL(string: raw)
-        }
-        if raw.hasPrefix("/") {
-            return URL(string: "https://www.panasonicshuma.cn\(raw)")
-        }
-        return URL(string: "https://www.panasonicshuma.cn/RealtimeLUTLibrary/\(raw)")
-    }
-
-    private func extractTitle(in chunk: String) -> String? {
-        let pattern = #"<(?:h[1-6]|div|span|p)[^>]*class=["'][^"']*(?:title|name)[^"']*["'][^>]*>(.*?)</(?:h[1-6]|div|span|p)>"#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive, .dotMatchesLineSeparators]) else {
+        let ns = text as NSString
+        guard let match = regex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)),
+              match.numberOfRanges >= 2 else {
             return nil
         }
-        let ns = chunk as NSString
-        if let match = regex.matches(in: chunk, range: NSRange(location: 0, length: ns.length)).last,
-           match.numberOfRanges >= 2 {
-            let text = stripHTML(ns.substring(with: match.range(at: 1)))
-            if !text.isEmpty { return text }
-        }
-        return nil
+        return ns.substring(with: match.range(at: 1))
     }
 
     private func stripHTML(_ raw: String) -> String {
         raw.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
-            .replacingOccurrences(of: "&nbsp;", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func decodeHTMLEntities(_ text: String) -> String {
+        text.replacingOccurrences(of: "&nbsp;", with: " ")
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&#39;", with: "'")
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
