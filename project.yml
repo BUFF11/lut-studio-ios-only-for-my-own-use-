@@ -1,0 +1,89 @@
+name: LUTStudio
+options:
+  bundleIdPrefix: com.lumix
+  deploymentTarget:
+    iOS: "17.0"
+  xcodeVersion: "16.0"
+  generateEmptyDirectories: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    PRODUCT_BUNDLE_IDENTIFIER: com.lumix.lutstudio
+    TARGETED_DEVICE_FAMILY: "1,2"
+    SUPPORTS_MACCATALYST: false
+    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+
+targets:
+  LUTStudio:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: LUTStudio
+        excludes:
+          - "**/.DS_Store"
+    settings:
+      base:
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        CODE_SIGN_ALLOW_ENTITLEMENTS_MODIFICATION: true
+        PRODUCT_NAME: LUTStudio
+    info:
+      path: LUTStudio/Info.plist
+      properties:
+        CFBundleDisplayName: LUT Studio
+        CFBundleShortVersionString: "1.0.0"
+        CFBundleVersion: "1"
+        LSRequiresIPhoneOS: true
+        ITSAppUsesNonExemptEncryption: false
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        NSPhotoLibraryUsageDescription: "需要访问您的照片与视频库以进行 LUT 实时调色预览和批量导出。"
+        NSPhotoLibraryAddUsageDescription: "需要权限将调色及添加边框水印后的成品保存到您的系统相册。"
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: "3D LUT Cube File"
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - com.lumix.lutstudio.cube
+          - CFBundleTypeName: "Panasonic VLT LUT File"
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - com.lumix.lutstudio.vlt
+          - CFBundleTypeName: "ZIP Archive"
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - public.zip-archive
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: com.lumix.lutstudio.cube
+            UTTypeDescription: "3D LUT Cube File"
+            UTTypeConformsTo:
+              - public.plain-text
+              - public.data
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - cube
+                - CUBE
+          - UTTypeIdentifier: com.lumix.lutstudio.vlt
+            UTTypeDescription: "Panasonic VLT LUT File"
+            UTTypeConformsTo:
+              - public.plain-text
+              - public.data
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - vlt
+                - VLT
